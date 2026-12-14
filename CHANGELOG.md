@@ -1,3 +1,7 @@
+## v0.1.29 / 2026-12-14
+
+* Build with Go 1.27.5, update dependencies (#169)
+
 ## v0.1.28 / 2026-11-16
 
 * Build with Go 1.27.4, update dependencies (#163)
