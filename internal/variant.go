@@ -19,6 +19,9 @@ func (v *Variant) SetResponseHeader(header http.Header) {
 	v.headerNames = v.parseVaryHeader(header)
 }
 
+// CacheKey keys on the path and query as they are forwarded upstream, rather
+// than their decoded forms, so that requests the upstream server can tell
+// apart (such as `/a%2Fb` and `/a/b`) never share a cache entry.
 func (v *Variant) CacheKey() RequestKey {
 	vary := make([]string, len(v.headerNames))
 	for i, name := range v.headerNames {
@@ -33,8 +36,8 @@ func (v *Variant) CacheKey() RequestKey {
 	return RequestKey{
 		Method: strings.Clone(v.r.Method),
 		Host:   strings.Clone(v.r.Host),
-		Path:   strings.Clone(v.r.URL.Path),
-		Query:  v.r.URL.Query().Encode(),
+		Path:   strings.Clone(v.r.URL.EscapedPath()),
+		Query:  strings.Clone(v.r.URL.RawQuery),
 		Vary:   strings.Join(vary, "\n"),
 	}
 }

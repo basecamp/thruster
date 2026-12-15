@@ -262,6 +262,28 @@ func TestCacheableResponse_does_not_cache_304_responses(t *testing.T) {
 	assert.False(t, cacheable)
 }
 
+func TestCacheableResponse_does_not_cache_partial_responses(t *testing.T) {
+	rec := httptest.NewRecorder()
+	cr := NewCacheableResponse(rec, 1024)
+	cr.Header().Set("Cache-Control", "public, max-age=60")
+	cr.Header().Set("Content-Range", "bytes 0-4/10")
+	cr.WriteHeader(http.StatusPartialContent)
+
+	cacheable, _ := cr.CacheStatus()
+	assert.False(t, cacheable)
+}
+
+func TestCacheableResponse_does_not_cache_responses_with_content_range(t *testing.T) {
+	rec := httptest.NewRecorder()
+	cr := NewCacheableResponse(rec, 1024)
+	cr.Header().Set("Cache-Control", "public, max-age=60")
+	cr.Header().Set("Content-Range", "bytes 0-4/10")
+	cr.WriteHeader(http.StatusOK)
+
+	cacheable, _ := cr.CacheStatus()
+	assert.False(t, cacheable)
+}
+
 func TestCacheableResponse_writes_response_to_writer(t *testing.T) {
 	w := httptest.NewRecorder()
 	cr := NewCacheableResponse(w, 1024)

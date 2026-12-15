@@ -109,7 +109,27 @@ func TestCacheHandler_keying(t *testing.T) {
 		"query string ordering": {
 			[]string{"http://example.com?a=1&b=2", "http://example.com?a=1&b=2", "http://example.com?b=2&a=1"},
 			[]string{http.MethodGet, http.MethodGet, http.MethodGet},
-			[]string{"miss", "hit", "hit"},
+			[]string{"miss", "hit", "miss"},
+		},
+		"query string encoding": {
+			[]string{"http://example.com?a=%41", "http://example.com?a=A", "http://example.com?a=%41", "http://example.com?a", "http://example.com?a="},
+			[]string{http.MethodGet, http.MethodGet, http.MethodGet, http.MethodGet, http.MethodGet},
+			[]string{"miss", "miss", "hit", "miss", "miss"},
+		},
+		"query string with semicolon": {
+			[]string{"http://example.com/a.js", "http://example.com/a.js?;", "http://example.com/a.js?x;y"},
+			[]string{http.MethodGet, http.MethodGet, http.MethodGet},
+			[]string{"miss", "miss", "miss"},
+		},
+		"encoded path": {
+			[]string{"http://example.com/files/a%2Fb", "http://example.com/files/a/b", "http://example.com/files/a%2Fb", "http://example.com/files/a/b"},
+			[]string{http.MethodGet, http.MethodGet, http.MethodGet, http.MethodGet},
+			[]string{"miss", "miss", "hit", "hit"},
+		},
+		"encoded path with unreserved characters": {
+			[]string{"http://example.com/%61bc", "http://example.com/abc"},
+			[]string{http.MethodGet, http.MethodGet},
+			[]string{"miss", "miss"},
 		},
 		"method": {
 			[]string{"http://example.com/one", "http://example.com/one", "http://example.com/one"},
@@ -414,6 +434,100 @@ func TestCacheHandler_range_requests_are_not_cached(t *testing.T) {
 	assert.Equal(t, "bypass", w.Header().Get("X-Cache"))
 }
 
+func TestCacheHandler_range_requests_split_across_lines_are_not_cached(t *testing.T) {
+	cache := newTestCache()
+
+	// Like Puma and Rack, act on every Range line, joined together.
+	handler := NewCacheHandler(cache, 1024, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "public, max-age=60")
+		if strings.Contains(strings.Join(r.Header.Values("Range"), ", "), "bytes=0-4") {
+			w.Header().Set("Content-Range", "bytes 0-4/10")
+			w.WriteHeader(http.StatusPartialContent)
+			_, _ = w.Write([]byte("01234"))
+		} else {
+			_, _ = w.Write([]byte("0123456789"))
+		}
+	}))
+
+	for _, lines := range [][]string{{"", "bytes=0-4"}, {""}} {
+		w := httptest.NewRecorder()
+		r := httptest.NewRequest("GET", "/", nil)
+		r.Header["Range"] = lines
+		handler.ServeHTTP(w, r)
+
+		assert.Equal(t, "bypass", w.Header().Get("X-Cache"))
+	}
+	assert.Equal(t, 0, len(cache.items))
+
+	for _, expectedHit := range []string{"miss", "hit"} {
+		w := httptest.NewRecorder()
+		r := httptest.NewRequest("GET", "/", nil)
+		handler.ServeHTTP(w, r)
+
+		assert.Equal(t, http.StatusOK, w.Code)
+		assert.Equal(t, "0123456789", w.Body.String())
+		assert.Equal(t, expectedHit, w.Header().Get("X-Cache"))
+	}
+}
+
+func TestCacheHandler_partial_responses_are_not_cached(t *testing.T) {
+	tests := map[string]struct {
+		status       int
+		contentRange string
+	}{
+		"206":               {http.StatusPartialContent, "bytes 0-4/10"},
+		"206 without range": {http.StatusPartialContent, ""},
+		"200 with range":    {http.StatusOK, "bytes 0-4/10"},
+	}
+
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			cache := newTestCache()
+
+			handler := NewCacheHandler(cache, 1024, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Cache-Control", "public, max-age=60")
+				if tc.contentRange != "" {
+					w.Header().Set("Content-Range", tc.contentRange)
+				}
+				w.WriteHeader(tc.status)
+				_, _ = w.Write([]byte("01234"))
+			}))
+
+			for range 2 {
+				w := httptest.NewRecorder()
+				r := httptest.NewRequest("GET", "/", nil)
+				handler.ServeHTTP(w, r)
+
+				assert.Equal(t, tc.status, w.Code)
+				assert.Equal(t, "miss", w.Header().Get("X-Cache"))
+			}
+			assert.Equal(t, 0, len(cache.items))
+		})
+	}
+}
+
+func TestCacheHandler_encoded_paths_do_not_share_entries_with_decoded_ones(t *testing.T) {
+	cache := newTestCache()
+
+	handler := NewCacheHandler(cache, 1024, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "public, max-age=60")
+		_, _ = w.Write([]byte(r.URL.EscapedPath()))
+	}))
+
+	doReq := func(path string) *httptest.ResponseRecorder {
+		w := httptest.NewRecorder()
+		r := httptest.NewRequest("GET", path, nil)
+		handler.ServeHTTP(w, r)
+		return w
+	}
+
+	assert.Equal(t, "/files/a%2Fb", doReq("/files/a%2Fb").Body.String())
+	assert.Equal(t, "/files/a/b", doReq("/files/a/b").Body.String())
+	assert.Equal(t, "/files/a%2Fb", doReq("/files/a%2Fb").Body.String())
+	assert.Equal(t, "/files/a/b", doReq("/files/a/b").Body.String())
+	assert.Equal(t, 2, len(cache.items))
+}
+
 func TestCacheHandler_upgrade_requests_bypass_the_cache(t *testing.T) {
 	cache := newTestCache()
 
@@ -433,6 +547,13 @@ func TestCacheHandler_upgrade_requests_bypass_the_cache(t *testing.T) {
 	r = httptest.NewRequest("GET", "/", nil)
 	r.Header.Set("Connection", "Upgrade")
 	r.Header.Set("Upgrade", "websocket")
+	handler.ServeHTTP(w, r)
+
+	assert.Equal(t, "bypass", w.Header().Get("X-Cache"))
+
+	w = httptest.NewRecorder()
+	r = httptest.NewRequest("GET", "/", nil)
+	r.Header["Upgrade"] = []string{"", "websocket"}
 	handler.ServeHTTP(w, r)
 
 	assert.Equal(t, "bypass", w.Header().Get("X-Cache"))

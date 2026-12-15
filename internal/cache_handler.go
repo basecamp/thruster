@@ -127,8 +127,11 @@ func (h *CacheHandler) fetchFromCache(r *http.Request, variant *Variant) (Cachea
 
 func (h *CacheHandler) shouldCacheRequest(r *http.Request) bool {
 	allowedMethod := r.Method == http.MethodGet || r.Method == http.MethodHead
-	isUpgrade := r.Header.Get("Upgrade") == "websocket"
-	isRange := r.Header.Get("Range") != ""
+	// Check for the presence of these headers rather than their first value:
+	// an empty first line would hide later ones that the upstream server may
+	// still join together and act on.
+	_, isUpgrade := r.Header["Upgrade"]
+	_, isRange := r.Header["Range"]
 	hasBody := r.ContentLength != 0
 
 	return allowedMethod && !isUpgrade && !isRange && !hasBody && !h.connectionNamesOtherHeaders(r)
