@@ -116,6 +116,11 @@ func TestCacheHandler_keying(t *testing.T) {
 			[]string{http.MethodGet, http.MethodGet, http.MethodGet, http.MethodGet, http.MethodGet},
 			[]string{"miss", "miss", "hit", "miss", "miss"},
 		},
+		"empty query string": {
+			[]string{"http://example.com/y", "http://example.com/y?", "http://example.com/y", "http://example.com/y?"},
+			[]string{http.MethodGet, http.MethodGet, http.MethodGet, http.MethodGet},
+			[]string{"miss", "miss", "hit", "hit"},
+		},
 		"query string with semicolon": {
 			[]string{"http://example.com/a.js", "http://example.com/a.js?;", "http://example.com/a.js?x;y"},
 			[]string{http.MethodGet, http.MethodGet, http.MethodGet},

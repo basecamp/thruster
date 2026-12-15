@@ -489,6 +489,69 @@ func TestHandlerDoesNotCachePartialResponsesToRangeRequestsSplitAcrossLines(t *t
 	}
 }
 
+func TestHandlerDoesNotCachePartialResponsesToOtherRangeSpellings(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "public, max-age=60")
+		if strings.Contains(strings.Join(r.Header.Values("Range"), ", "), "bytes=0-4") {
+			w.Header().Set("Content-Range", "bytes 0-4/10")
+			w.Header().Set("Content-Length", "5")
+			w.WriteHeader(http.StatusPartialContent)
+			_, _ = w.Write([]byte("01234"))
+		} else {
+			w.Header().Set("Content-Length", "10")
+			_, _ = w.Write([]byte("0123456789"))
+		}
+	}))
+	defer upstream.Close()
+
+	tests := map[string]struct {
+		method string
+		lines  []string
+	}{
+		"lowercase header":     {"GET", []string{"range: bytes=0-4"}},
+		"HEAD":                 {"HEAD", []string{"Range: bytes=0-4"}},
+		"HEAD split":           {"HEAD", []string{"Range: ", "Range: bytes=0-4"}},
+		"lowercase split HEAD": {"HEAD", []string{"range: ", "range: bytes=0-4"}},
+	}
+
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			server := httptest.NewServer(NewHandler(handlerOptions(upstream.URL)))
+			defer server.Close()
+
+			resp, _ := rawRequest(t, server, append([]string{tc.method + " /asset.txt HTTP/1.1"}, tc.lines...)...)
+			assert.Equal(t, http.StatusPartialContent, resp.StatusCode)
+			assert.Equal(t, "bypass", resp.Header.Get("X-Cache"))
+
+			for _, expectedHit := range []string{"miss", "hit"} {
+				resp, _ = rawRequest(t, server, tc.method+" /asset.txt HTTP/1.1")
+				assert.Equal(t, http.StatusOK, resp.StatusCode)
+				assert.Equal(t, "10", resp.Header.Get("Content-Length"))
+				assert.Empty(t, resp.Header.Get("Content-Range"))
+				assert.Equal(t, expectedHit, resp.Header.Get("X-Cache"))
+			}
+		})
+	}
+}
+
+func TestHandlerKeysCacheOnTheForwardedQuery(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "public, max-age=60")
+		_, _ = w.Write([]byte(r.RequestURI))
+	}))
+	defer upstream.Close()
+
+	server := httptest.NewServer(NewHandler(handlerOptions(upstream.URL)))
+	defer server.Close()
+
+	_, body := rawRequest(t, server, "GET /y? HTTP/1.1")
+	assert.Equal(t, "/y?", body)
+
+	resp, body := rawRequest(t, server, "GET /y HTTP/1.1")
+	assert.Equal(t, "/y", body)
+	assert.Equal(t, "miss", resp.Header.Get("X-Cache"))
+}
+
 func TestHandlerKeysCacheOnTheForwardedPath(t *testing.T) {
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "public, max-age=60")
@@ -542,7 +605,8 @@ func rawRequest(t *testing.T, server *httptest.Server, lines ...string) (*http.R
 	_, err = conn.Write([]byte(strings.Join(lines, "\r\n") + "\r\n\r\n"))
 	require.NoError(t, err)
 
-	resp, err := http.ReadResponse(bufio.NewReader(conn), nil)
+	method, _, _ := strings.Cut(lines[0], " ")
+	resp, err := http.ReadResponse(bufio.NewReader(conn), &http.Request{Method: method})
 	require.NoError(t, err)
 	defer resp.Body.Close()
 

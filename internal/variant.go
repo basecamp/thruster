@@ -37,7 +37,7 @@ func (v *Variant) CacheKey() RequestKey {
 		Method: strings.Clone(v.r.Method),
 		Host:   strings.Clone(v.r.Host),
 		Path:   strings.Clone(v.r.URL.EscapedPath()),
-		Query:  strings.Clone(v.r.URL.RawQuery),
+		Query:  v.query(),
 		Vary:   strings.Join(vary, "\n"),
 	}
 }
@@ -65,6 +65,15 @@ func (v *Variant) VariantHeader() http.Header {
 }
 
 // Private
+
+// query includes the `?` when the request had one, even with an empty query,
+// since `/a?` and `/a` are forwarded as different request lines.
+func (v *Variant) query() string {
+	if v.r.URL.ForceQuery || v.r.URL.RawQuery != "" {
+		return "?" + v.r.URL.RawQuery
+	}
+	return ""
+}
 
 func (v *Variant) parseVaryHeader(responseHeader http.Header) []string {
 	names := varyNames(responseHeader)

@@ -24,8 +24,17 @@ func TestVariantCacheKey_uses_the_escaped_path_and_raw_query(t *testing.T) {
 	decoded := NewVariant(httptest.NewRequest("GET", "/files/a/b?q=A", nil)).CacheKey()
 
 	assert.Equal(t, "/files/a%2Fb", encoded.Path)
-	assert.Equal(t, "q=%41", encoded.Query)
+	assert.Equal(t, "?q=%41", encoded.Query)
 	assert.NotEqual(t, encoded, decoded)
+}
+
+func TestVariantCacheKey_distinguishes_an_empty_query_from_none(t *testing.T) {
+	none := NewVariant(httptest.NewRequest("GET", "/home", nil)).CacheKey()
+	empty := NewVariant(httptest.NewRequest("GET", "/home?", nil)).CacheKey()
+
+	assert.Equal(t, "", none.Query)
+	assert.Equal(t, "?", empty.Query)
+	assert.NotEqual(t, none, empty)
 }
 
 func TestVariantCacheKey_includes_variant_header_fields(t *testing.T) {
