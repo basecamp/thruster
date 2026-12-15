@@ -507,6 +507,25 @@ func TestHandlerKeysCacheOnTheForwardedPath(t *testing.T) {
 	assert.Equal(t, "miss", resp.Header.Get("X-Cache"))
 }
 
+func TestHandlerDoesNotCacheRequestsWithoutAPath(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "public, max-age=60")
+		_, _ = w.Write([]byte(r.RequestURI))
+	}))
+	defer upstream.Close()
+
+	server := httptest.NewServer(NewHandler(handlerOptions(upstream.URL)))
+	defer server.Close()
+
+	resp, body := rawRequest(t, server, "GET a:b:one HTTP/1.1")
+	assert.Equal(t, "b:one", body)
+	assert.Equal(t, "bypass", resp.Header.Get("X-Cache"))
+
+	resp, body = rawRequest(t, server, "GET a:b:two HTTP/1.1")
+	assert.Equal(t, "b:two", body)
+	assert.Equal(t, "bypass", resp.Header.Get("X-Cache"))
+}
+
 // Helpers
 
 // rawRequest writes the request lines exactly as given, so that tests can

@@ -134,7 +134,11 @@ func (h *CacheHandler) shouldCacheRequest(r *http.Request) bool {
 	_, isRange := r.Header["Range"]
 	hasBody := r.ContentLength != 0
 
-	return allowedMethod && !isUpgrade && !isRange && !hasBody && !h.connectionNamesOtherHeaders(r)
+	// A request-URI like `a:b` has no path, and the part we'd forward isn't
+	// in the cache key. No real client sends one, so don't cache it.
+	isOpaque := r.URL.Opaque != ""
+
+	return allowedMethod && !isUpgrade && !isRange && !hasBody && !isOpaque && !h.connectionNamesOtherHeaders(r)
 }
 
 func (h *CacheHandler) connectionNamesOtherHeaders(r *http.Request) bool {
