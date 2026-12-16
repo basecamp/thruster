@@ -87,9 +87,17 @@ func varyNames(header http.Header) []string {
 		for name := range strings.SplitSeq(line, ",") {
 			name = strings.TrimSpace(name)
 			if name != "" {
-				names = append(names, http.CanonicalHeaderKey(name))
+				names = append(names, varyName(name))
 			}
 		}
 	}
 	return names
+}
+
+// varyName gives the request header a response varies on, spelling `_` as
+// `-`, since an upstream server that treats them alike may name either.
+// Requests carrying underscore names are never cached, so the dashed name is
+// the only spelling a cached request can have.
+func varyName(name string) string {
+	return http.CanonicalHeaderKey(strings.ReplaceAll(name, "_", "-"))
 }

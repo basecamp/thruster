@@ -229,7 +229,7 @@ func TestCacheableResponse_does_not_cache_items_with_wildcard_vary_on_a_later_li
 }
 
 func TestCacheableResponse_does_not_cache_items_that_vary_on_proxy_set_headers(t *testing.T) {
-	for _, name := range []string{"X-Forwarded-For", "X-Forwarded-Host", "X-Forwarded-Proto", "x-forwarded-for"} {
+	for _, name := range []string{"X-Forwarded-For", "X-Forwarded-Host", "X-Forwarded-Proto", "x-forwarded-for", "X_Forwarded_Host"} {
 		t.Run(name, func(t *testing.T) {
 			rec := httptest.NewRecorder()
 			cr := NewCacheableResponse(rec, 1024)

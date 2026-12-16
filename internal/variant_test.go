@@ -156,3 +156,25 @@ func TestVariantCacheKey_distinguishes_absent_from_empty_header(t *testing.T) {
 	assert.Empty(t, v1.VariantHeader())
 	assert.Equal(t, http.Header{"Accept": []string{""}}, v2.VariantHeader())
 }
+
+func TestVariantCacheKey_spells_underscores_in_vary_names_as_dashes(t *testing.T) {
+	r1 := httptest.NewRequest("GET", "/home", nil)
+	r2 := httptest.NewRequest("GET", "/home", nil)
+	r2.Header.Set("X-Requested-With", "XMLHttpRequest")
+
+	v1 := NewVariant(r1)
+	v2 := NewVariant(r2)
+	v1.SetResponseHeader(http.Header{"Vary": []string{"Accept, X_Requested_With"}})
+	v2.SetResponseHeader(http.Header{"Vary": []string{"Accept, x_requested_with"}})
+
+	assert.Equal(t, []string{"Accept", "X-Requested-With"}, v2.headerNames)
+	assert.NotEqual(t, v1.CacheKey(), v2.CacheKey())
+	assert.Equal(t, http.Header{"X-Requested-With": []string{"XMLHttpRequest"}}, v2.VariantHeader())
+}
+
+func TestVariantCacheKey_dedupes_vary_names_spelled_with_underscores(t *testing.T) {
+	v := NewVariant(httptest.NewRequest("GET", "/home", nil))
+	v.SetResponseHeader(http.Header{"Vary": []string{"X-Requested-With, X_Requested_With"}})
+
+	assert.Equal(t, []string{"X-Requested-With"}, v.headerNames)
+}

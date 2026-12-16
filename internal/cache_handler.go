@@ -138,7 +138,22 @@ func (h *CacheHandler) shouldCacheRequest(r *http.Request) bool {
 	// in the cache key. No real client sends one, so don't cache it.
 	isOpaque := r.URL.Opaque != ""
 
-	return allowedMethod && !isUpgrade && !isRange && !hasBody && !isOpaque && !h.connectionNamesOtherHeaders(r)
+	return allowedMethod && !isUpgrade && !isRange && !hasBody && !isOpaque &&
+		!h.connectionNamesOtherHeaders(r) && !h.hasUnderscoreHeaderName(r)
+}
+
+// Puma treats `X_Foo` as another spelling of `X-Foo` when it turns header
+// names into CGI-style variables, but to us they are different headers, and
+// only one of them is in the cache key. Rather than guess which spelling the
+// upstream server will act on, don't cache any request that spells a header
+// name with an underscore, whatever its value and whatever else it carries.
+func (h *CacheHandler) hasUnderscoreHeaderName(r *http.Request) bool {
+	for name := range r.Header {
+		if strings.Contains(name, "_") {
+			return true
+		}
+	}
+	return false
 }
 
 func (h *CacheHandler) connectionNamesOtherHeaders(r *http.Request) bool {

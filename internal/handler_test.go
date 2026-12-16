@@ -589,6 +589,77 @@ func TestHandlerDoesNotCacheRequestsWithoutAPath(t *testing.T) {
 	assert.Equal(t, "bypass", resp.Header.Get("X-Cache"))
 }
 
+func TestHandlerDoesNotCacheRequestsWithUnderscoresInHeaderNames(t *testing.T) {
+	// Like a Rails app behind Puma: the XHR branch renders without its layout,
+	// and Puma reads `X_Requested_With` as `X-Requested-With` when the request
+	// has no dashed spelling.
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Vary", "Accept, X-Requested-With")
+		w.Header().Set("Cache-Control", "public, max-age=600")
+		if pumaHeader(r, "X-Requested-With") == "XMLHttpRequest" {
+			_, _ = w.Write([]byte("fragment"))
+		} else {
+			_, _ = w.Write([]byte("page"))
+		}
+	}))
+	defer upstream.Close()
+
+	tests := map[string][]string{
+		"underscore spelling":            {"X_Requested_With: XMLHttpRequest"},
+		"lower-case underscore spelling": {"x_requested_with: XMLHttpRequest"},
+		"mixed spelling":                 {"X-Requested_With: XMLHttpRequest"},
+	}
+
+	for name, lines := range tests {
+		t.Run(name+", before the page is cached", func(t *testing.T) {
+			server := httptest.NewServer(NewHandler(handlerOptions(upstream.URL)))
+			defer server.Close()
+
+			resp, body := rawRequest(t, server, append([]string{"GET /page HTTP/1.1", "Accept: text/html"}, lines...)...)
+			assert.Equal(t, "fragment", body)
+			assert.Equal(t, "bypass", resp.Header.Get("X-Cache"))
+
+			for _, expectedHit := range []string{"miss", "hit"} {
+				resp, body = rawRequest(t, server, "GET /page HTTP/1.1", "Accept: text/html")
+				assert.Equal(t, "page", body)
+				assert.Equal(t, expectedHit, resp.Header.Get("X-Cache"))
+			}
+		})
+
+		t.Run(name+", after the page is cached", func(t *testing.T) {
+			server := httptest.NewServer(NewHandler(handlerOptions(upstream.URL)))
+			defer server.Close()
+
+			resp, body := rawRequest(t, server, "GET /page HTTP/1.1", "Accept: text/html")
+			assert.Equal(t, "page", body)
+			assert.Equal(t, "miss", resp.Header.Get("X-Cache"))
+
+			resp, body = rawRequest(t, server, append([]string{"GET /page HTTP/1.1", "Accept: text/html"}, lines...)...)
+			assert.Equal(t, "fragment", body)
+			assert.Equal(t, "bypass", resp.Header.Get("X-Cache"))
+		})
+	}
+
+	t.Run("the dashed spelling is still cached as its own variant", func(t *testing.T) {
+		server := httptest.NewServer(NewHandler(handlerOptions(upstream.URL)))
+		defer server.Close()
+
+		for _, step := range []struct {
+			lines       []string
+			body, cache string
+		}{
+			{[]string{"X-Requested-With: XMLHttpRequest"}, "fragment", "miss"},
+			{nil, "page", "miss"},
+			{[]string{"X-Requested-With: XMLHttpRequest"}, "fragment", "hit"},
+			{nil, "page", "hit"},
+		} {
+			resp, body := rawRequest(t, server, append([]string{"GET /page HTTP/1.1", "Accept: text/html"}, step.lines...)...)
+			assert.Equal(t, step.body, body)
+			assert.Equal(t, step.cache, resp.Header.Get("X-Cache"))
+		}
+	})
+}
+
 // Helpers
 
 // rawRequest writes the request lines exactly as given, so that tests can

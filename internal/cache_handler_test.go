@@ -613,6 +613,130 @@ func TestCacheHandler_requests_with_a_body_bypass_the_cache(t *testing.T) {
 	assert.Equal(t, "miss", w.Header().Get("X-Cache"))
 }
 
+func TestCacheHandler_requests_with_underscores_in_header_names_bypass_the_cache(t *testing.T) {
+	for name, header := range map[string]string{
+		"underscore spelling of a varied header": "X_Requested_With",
+		"lower-case underscore spelling":         "x_requested_with",
+		"mixed dashes and underscores":           "X-Requested_With",
+		"another varied header":                  "Accept_Language",
+		"a header the response doesn't vary on":  "X_Other",
+	} {
+		t.Run(name, func(t *testing.T) {
+			cache := newTestCache()
+			handler := NewCacheHandler(cache, 1024, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Vary", "Accept, Accept-Language, X-Requested-With")
+				w.Header().Set("Cache-Control", "public, max-age=600")
+				_, _ = w.Write([]byte(pumaHeader(r, "X-Requested-With") + "|" + pumaHeader(r, "Accept-Language") + "|" + pumaHeader(r, "X-Other")))
+			}))
+
+			w := httptest.NewRecorder()
+			r := httptest.NewRequest("GET", "/", nil)
+			r.Header[header] = []string{"poison"}
+			handler.ServeHTTP(w, r)
+			assert.Equal(t, "bypass", w.Header().Get("X-Cache"))
+			assert.Equal(t, 0, len(cache.items))
+
+			for _, expectedHit := range []string{"miss", "hit"} {
+				w = httptest.NewRecorder()
+				handler.ServeHTTP(w, httptest.NewRequest("GET", "/", nil))
+				assert.Equal(t, "||", w.Body.String())
+				assert.Equal(t, expectedHit, w.Header().Get("X-Cache"))
+			}
+
+			w = httptest.NewRecorder()
+			r = httptest.NewRequest("GET", "/", nil)
+			r.Header[header] = []string{"poison"}
+			handler.ServeHTTP(w, r)
+			assert.Equal(t, "bypass", w.Header().Get("X-Cache"))
+			assert.NotEqual(t, "||", w.Body.String(), "the request still reaches the upstream with its header")
+		})
+	}
+}
+
+func TestCacheHandler_underscore_header_names_bypass_whatever_their_values(t *testing.T) {
+	for name, header := range map[string]http.Header{
+		"alongside the dashed spelling": {"X-Requested-With": {"XMLHttpRequest"}, "X_requested_with": {"poison"}},
+		"with an empty value":           {"X_requested_with": {""}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			cache := newTestCache()
+			handler := NewCacheHandler(cache, 1024, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Vary", "X-Requested-With")
+				w.Header().Set("Cache-Control", "public, max-age=600")
+				_, _ = w.Write([]byte(pumaHeader(r, "X-Requested-With")))
+			}))
+
+			w := httptest.NewRecorder()
+			r := httptest.NewRequest("GET", "/", nil)
+			r.Header = header.Clone()
+			handler.ServeHTTP(w, r)
+			assert.Equal(t, "bypass", w.Header().Get("X-Cache"))
+			assert.Equal(t, 0, len(cache.items))
+		})
+	}
+}
+
+func TestCacheHandler_dashed_varied_headers_are_still_cached(t *testing.T) {
+	cache := newTestCache()
+	handler := NewCacheHandler(cache, 1024, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Vary", "Accept, X-Requested-With")
+		w.Header().Set("Cache-Control", "public, max-age=600")
+		_, _ = w.Write([]byte(r.Header.Get("X-Requested-With")))
+	}))
+
+	doReq := func(xrw string) *httptest.ResponseRecorder {
+		w := httptest.NewRecorder()
+		r := httptest.NewRequest("GET", "/", nil)
+		if xrw != "" {
+			r.Header.Set("X-Requested-With", xrw)
+		}
+		handler.ServeHTTP(w, r)
+		return w
+	}
+
+	for _, step := range []struct{ xrw, body, cache string }{
+		{"XMLHttpRequest", "XMLHttpRequest", "miss"},
+		{"", "", "miss"},
+		{"XMLHttpRequest", "XMLHttpRequest", "hit"},
+		{"", "", "hit"},
+	} {
+		resp := doReq(step.xrw)
+		assert.Equal(t, step.body, resp.Body.String())
+		assert.Equal(t, step.cache, resp.Header().Get("X-Cache"))
+	}
+}
+
+func TestCacheHandler_vary_names_spelled_with_underscores_key_on_the_dashed_header(t *testing.T) {
+	cache := newTestCache()
+	handler := NewCacheHandler(cache, 1024, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Vary", "X_Requested_With")
+		w.Header().Set("Cache-Control", "public, max-age=600")
+		_, _ = w.Write([]byte(pumaHeader(r, "X-Requested-With")))
+	}))
+
+	doReq := func(xrw string) *httptest.ResponseRecorder {
+		w := httptest.NewRecorder()
+		r := httptest.NewRequest("GET", "/", nil)
+		if xrw != "" {
+			r.Header.Set("X-Requested-With", xrw)
+		}
+		handler.ServeHTTP(w, r)
+		return w
+	}
+
+	resp := doReq("XMLHttpRequest")
+	assert.Equal(t, "XMLHttpRequest", resp.Body.String())
+	assert.Equal(t, "miss", resp.Header().Get("X-Cache"))
+
+	resp = doReq("")
+	assert.Equal(t, "", resp.Body.String())
+	assert.Equal(t, "miss", resp.Header().Get("X-Cache"))
+
+	resp = doReq("XMLHttpRequest")
+	assert.Equal(t, "XMLHttpRequest", resp.Body.String())
+	assert.Equal(t, "hit", resp.Header().Get("X-Cache"))
+}
+
 func BenchmarkCacheHandler_retrieving(b *testing.B) {
 	cache := NewMemoryCache(1*MB, 1*MB)
 
@@ -645,4 +769,20 @@ func (t *testCache) Get(key RequestKey) ([]byte, bool) {
 
 func (t *testCache) Set(key RequestKey, value []byte, expiresAt time.Time) {
 	t.items[key] = value
+}
+
+// pumaHeader returns the value Puma would give the app for a header: from its
+// dashed spelling if the request has one, or else from any spelling that
+// uses underscores in place of dashes.
+func pumaHeader(r *http.Request, name string) string {
+	if values, ok := r.Header[http.CanonicalHeaderKey(name)]; ok {
+		return strings.Join(values, ", ")
+	}
+	want := strings.ToUpper(strings.ReplaceAll(name, "-", "_"))
+	for key, values := range r.Header {
+		if strings.ToUpper(strings.ReplaceAll(key, "-", "_")) == want {
+			return strings.Join(values, ", ")
+		}
+	}
+	return ""
 }
