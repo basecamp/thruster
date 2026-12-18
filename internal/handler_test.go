@@ -1,18 +1,23 @@
 package internal
 
 import (
+	"bufio"
 	"bytes"
 	"fmt"
+	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"testing"
 	"uuid"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestHandlerGzipCompression_when_proxying(t *testing.T) {
@@ -454,7 +459,233 @@ func TestHandlerAllowsFlushingTheResponseBody(t *testing.T) {
 	assert.True(t, w.Flushed)
 }
 
+func TestHandlerDoesNotCachePartialResponsesToRangeRequestsSplitAcrossLines(t *testing.T) {
+	// Like Puma and Rack, join every Range line together and serve the range.
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "public, max-age=60")
+		if strings.Contains(strings.Join(r.Header.Values("Range"), ", "), "bytes=0-4") {
+			w.Header().Set("Content-Range", "bytes 0-4/10")
+			w.WriteHeader(http.StatusPartialContent)
+			_, _ = w.Write([]byte("01234"))
+		} else {
+			_, _ = w.Write([]byte("0123456789"))
+		}
+	}))
+	defer upstream.Close()
+
+	server := httptest.NewServer(NewHandler(handlerOptions(upstream.URL)))
+	defer server.Close()
+
+	resp, body := rawRequest(t, server, "GET /asset.txt HTTP/1.1", "Range: ", "Range: bytes=0-4")
+	assert.Equal(t, http.StatusPartialContent, resp.StatusCode)
+	assert.Equal(t, "01234", body)
+	assert.Equal(t, "bypass", resp.Header.Get("X-Cache"))
+
+	for _, expectedHit := range []string{"miss", "hit"} {
+		resp, body = rawRequest(t, server, "GET /asset.txt HTTP/1.1")
+		assert.Equal(t, http.StatusOK, resp.StatusCode)
+		assert.Equal(t, "0123456789", body)
+		assert.Equal(t, expectedHit, resp.Header.Get("X-Cache"))
+	}
+}
+
+func TestHandlerDoesNotCachePartialResponsesToOtherRangeSpellings(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "public, max-age=60")
+		if strings.Contains(strings.Join(r.Header.Values("Range"), ", "), "bytes=0-4") {
+			w.Header().Set("Content-Range", "bytes 0-4/10")
+			w.Header().Set("Content-Length", "5")
+			w.WriteHeader(http.StatusPartialContent)
+			_, _ = w.Write([]byte("01234"))
+		} else {
+			w.Header().Set("Content-Length", "10")
+			_, _ = w.Write([]byte("0123456789"))
+		}
+	}))
+	defer upstream.Close()
+
+	tests := map[string]struct {
+		method string
+		lines  []string
+	}{
+		"lowercase header":     {"GET", []string{"range: bytes=0-4"}},
+		"HEAD":                 {"HEAD", []string{"Range: bytes=0-4"}},
+		"HEAD split":           {"HEAD", []string{"Range: ", "Range: bytes=0-4"}},
+		"lowercase split HEAD": {"HEAD", []string{"range: ", "range: bytes=0-4"}},
+	}
+
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			server := httptest.NewServer(NewHandler(handlerOptions(upstream.URL)))
+			defer server.Close()
+
+			resp, _ := rawRequest(t, server, append([]string{tc.method + " /asset.txt HTTP/1.1"}, tc.lines...)...)
+			assert.Equal(t, http.StatusPartialContent, resp.StatusCode)
+			assert.Equal(t, "bypass", resp.Header.Get("X-Cache"))
+
+			for _, expectedHit := range []string{"miss", "hit"} {
+				resp, _ = rawRequest(t, server, tc.method+" /asset.txt HTTP/1.1")
+				assert.Equal(t, http.StatusOK, resp.StatusCode)
+				assert.Equal(t, "10", resp.Header.Get("Content-Length"))
+				assert.Empty(t, resp.Header.Get("Content-Range"))
+				assert.Equal(t, expectedHit, resp.Header.Get("X-Cache"))
+			}
+		})
+	}
+}
+
+func TestHandlerKeysCacheOnTheForwardedQuery(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "public, max-age=60")
+		_, _ = w.Write([]byte(r.RequestURI))
+	}))
+	defer upstream.Close()
+
+	server := httptest.NewServer(NewHandler(handlerOptions(upstream.URL)))
+	defer server.Close()
+
+	_, body := rawRequest(t, server, "GET /y? HTTP/1.1")
+	assert.Equal(t, "/y?", body)
+
+	resp, body := rawRequest(t, server, "GET /y HTTP/1.1")
+	assert.Equal(t, "/y", body)
+	assert.Equal(t, "miss", resp.Header.Get("X-Cache"))
+}
+
+func TestHandlerKeysCacheOnTheForwardedPath(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "public, max-age=60")
+		_, _ = w.Write([]byte(r.URL.EscapedPath()))
+	}))
+	defer upstream.Close()
+
+	server := httptest.NewServer(NewHandler(handlerOptions(upstream.URL)))
+	defer server.Close()
+
+	_, body := rawRequest(t, server, "GET /files/a%2Fb HTTP/1.1")
+	assert.Equal(t, "/files/a%2Fb", body)
+
+	resp, body := rawRequest(t, server, "GET /files/a/b HTTP/1.1")
+	assert.Equal(t, "/files/a/b", body)
+	assert.Equal(t, "miss", resp.Header.Get("X-Cache"))
+}
+
+func TestHandlerDoesNotCacheRequestsWithoutAPath(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "public, max-age=60")
+		_, _ = w.Write([]byte(r.RequestURI))
+	}))
+	defer upstream.Close()
+
+	server := httptest.NewServer(NewHandler(handlerOptions(upstream.URL)))
+	defer server.Close()
+
+	resp, body := rawRequest(t, server, "GET a:b:one HTTP/1.1")
+	assert.Equal(t, "b:one", body)
+	assert.Equal(t, "bypass", resp.Header.Get("X-Cache"))
+
+	resp, body = rawRequest(t, server, "GET a:b:two HTTP/1.1")
+	assert.Equal(t, "b:two", body)
+	assert.Equal(t, "bypass", resp.Header.Get("X-Cache"))
+}
+
+func TestHandlerDoesNotCacheRequestsWithUnderscoresInHeaderNames(t *testing.T) {
+	// Like a Rails app behind Puma: the XHR branch renders without its layout,
+	// and Puma reads `X_Requested_With` as `X-Requested-With` when the request
+	// has no dashed spelling.
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Vary", "Accept, X-Requested-With")
+		w.Header().Set("Cache-Control", "public, max-age=600")
+		if pumaHeader(r, "X-Requested-With") == "XMLHttpRequest" {
+			_, _ = w.Write([]byte("fragment"))
+		} else {
+			_, _ = w.Write([]byte("page"))
+		}
+	}))
+	defer upstream.Close()
+
+	tests := map[string][]string{
+		"underscore spelling":            {"X_Requested_With: XMLHttpRequest"},
+		"lower-case underscore spelling": {"x_requested_with: XMLHttpRequest"},
+		"mixed spelling":                 {"X-Requested_With: XMLHttpRequest"},
+	}
+
+	for name, lines := range tests {
+		t.Run(name+", before the page is cached", func(t *testing.T) {
+			server := httptest.NewServer(NewHandler(handlerOptions(upstream.URL)))
+			defer server.Close()
+
+			resp, body := rawRequest(t, server, append([]string{"GET /page HTTP/1.1", "Accept: text/html"}, lines...)...)
+			assert.Equal(t, "fragment", body)
+			assert.Equal(t, "bypass", resp.Header.Get("X-Cache"))
+
+			for _, expectedHit := range []string{"miss", "hit"} {
+				resp, body = rawRequest(t, server, "GET /page HTTP/1.1", "Accept: text/html")
+				assert.Equal(t, "page", body)
+				assert.Equal(t, expectedHit, resp.Header.Get("X-Cache"))
+			}
+		})
+
+		t.Run(name+", after the page is cached", func(t *testing.T) {
+			server := httptest.NewServer(NewHandler(handlerOptions(upstream.URL)))
+			defer server.Close()
+
+			resp, body := rawRequest(t, server, "GET /page HTTP/1.1", "Accept: text/html")
+			assert.Equal(t, "page", body)
+			assert.Equal(t, "miss", resp.Header.Get("X-Cache"))
+
+			resp, body = rawRequest(t, server, append([]string{"GET /page HTTP/1.1", "Accept: text/html"}, lines...)...)
+			assert.Equal(t, "fragment", body)
+			assert.Equal(t, "bypass", resp.Header.Get("X-Cache"))
+		})
+	}
+
+	t.Run("the dashed spelling is still cached as its own variant", func(t *testing.T) {
+		server := httptest.NewServer(NewHandler(handlerOptions(upstream.URL)))
+		defer server.Close()
+
+		for _, step := range []struct {
+			lines       []string
+			body, cache string
+		}{
+			{[]string{"X-Requested-With: XMLHttpRequest"}, "fragment", "miss"},
+			{nil, "page", "miss"},
+			{[]string{"X-Requested-With: XMLHttpRequest"}, "fragment", "hit"},
+			{nil, "page", "hit"},
+		} {
+			resp, body := rawRequest(t, server, append([]string{"GET /page HTTP/1.1", "Accept: text/html"}, step.lines...)...)
+			assert.Equal(t, step.body, body)
+			assert.Equal(t, step.cache, resp.Header.Get("X-Cache"))
+		}
+	})
+}
+
 // Helpers
+
+// rawRequest writes the request lines exactly as given, so that tests can
+// send things a client would normally tidy up, such as repeated or empty
+// headers, or escapes in the path.
+func rawRequest(t *testing.T, server *httptest.Server, lines ...string) (*http.Response, string) {
+	t.Helper()
+
+	conn, err := net.Dial("tcp", server.Listener.Addr().String())
+	require.NoError(t, err)
+	defer conn.Close()
+
+	lines = append(lines, "Host: example.com", "Connection: close")
+	_, err = conn.Write([]byte(strings.Join(lines, "\r\n") + "\r\n\r\n"))
+	require.NoError(t, err)
+
+	method, _, _ := strings.Cut(lines[0], " ")
+	resp, err := http.ReadResponse(bufio.NewReader(conn), &http.Request{Method: method})
+	require.NoError(t, err)
+	defer resp.Body.Close()
+
+	body, err := io.ReadAll(resp.Body)
+	require.NoError(t, err)
+
+	return resp, string(body)
+}
 
 func handlerOptions(targetUrl string) HandlerOptions {
 	url, _ := url.Parse(targetUrl)

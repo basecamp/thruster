@@ -90,6 +90,12 @@ func (c *CacheableResponse) CacheStatus() (bool, time.Time) {
 		return false, time.Time{}
 	}
 
+	// A partial response holds only part of the resource, so it must never be
+	// served in place of the whole thing, however the request asked for it.
+	if _, hasContentRange := c.HttpHeader["Content-Range"]; hasContentRange || c.StatusCode == http.StatusPartialContent {
+		return false, time.Time{}
+	}
+
 	for _, name := range varyNames(c.HttpHeader) {
 		if name == "*" || slices.Contains(proxySetHeaders, name) {
 			return false, time.Time{}

@@ -229,7 +229,7 @@ func TestCacheableResponse_does_not_cache_items_with_wildcard_vary_on_a_later_li
 }
 
 func TestCacheableResponse_does_not_cache_items_that_vary_on_proxy_set_headers(t *testing.T) {
-	for _, name := range []string{"X-Forwarded-For", "X-Forwarded-Host", "X-Forwarded-Proto", "x-forwarded-for"} {
+	for _, name := range []string{"X-Forwarded-For", "X-Forwarded-Host", "X-Forwarded-Proto", "x-forwarded-for", "X_Forwarded_Host"} {
 		t.Run(name, func(t *testing.T) {
 			rec := httptest.NewRecorder()
 			cr := NewCacheableResponse(rec, 1024)
@@ -257,6 +257,28 @@ func TestCacheableResponse_does_not_cache_304_responses(t *testing.T) {
 	cr := NewCacheableResponse(rec, 1024)
 	cr.Header().Set("Cache-Control", "public, max-age=60")
 	cr.WriteHeader(http.StatusNotModified)
+
+	cacheable, _ := cr.CacheStatus()
+	assert.False(t, cacheable)
+}
+
+func TestCacheableResponse_does_not_cache_partial_responses(t *testing.T) {
+	rec := httptest.NewRecorder()
+	cr := NewCacheableResponse(rec, 1024)
+	cr.Header().Set("Cache-Control", "public, max-age=60")
+	cr.Header().Set("Content-Range", "bytes 0-4/10")
+	cr.WriteHeader(http.StatusPartialContent)
+
+	cacheable, _ := cr.CacheStatus()
+	assert.False(t, cacheable)
+}
+
+func TestCacheableResponse_does_not_cache_responses_with_content_range(t *testing.T) {
+	rec := httptest.NewRecorder()
+	cr := NewCacheableResponse(rec, 1024)
+	cr.Header().Set("Cache-Control", "public, max-age=60")
+	cr.Header().Set("Content-Range", "bytes 0-4/10")
+	cr.WriteHeader(http.StatusOK)
 
 	cacheable, _ := cr.CacheStatus()
 	assert.False(t, cacheable)

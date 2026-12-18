@@ -19,6 +19,24 @@ func TestVariantCacheKey(t *testing.T) {
 	assert.NotEqual(t, key3, key4)
 }
 
+func TestVariantCacheKey_uses_the_escaped_path_and_raw_query(t *testing.T) {
+	encoded := NewVariant(httptest.NewRequest("GET", "/files/a%2Fb?q=%41", nil)).CacheKey()
+	decoded := NewVariant(httptest.NewRequest("GET", "/files/a/b?q=A", nil)).CacheKey()
+
+	assert.Equal(t, "/files/a%2Fb", encoded.Path)
+	assert.Equal(t, "?q=%41", encoded.Query)
+	assert.NotEqual(t, encoded, decoded)
+}
+
+func TestVariantCacheKey_distinguishes_an_empty_query_from_none(t *testing.T) {
+	none := NewVariant(httptest.NewRequest("GET", "/home", nil)).CacheKey()
+	empty := NewVariant(httptest.NewRequest("GET", "/home?", nil)).CacheKey()
+
+	assert.Equal(t, "", none.Query)
+	assert.Equal(t, "?", empty.Query)
+	assert.NotEqual(t, none, empty)
+}
+
 func TestVariantCacheKey_includes_variant_header_fields(t *testing.T) {
 	r1 := httptest.NewRequest("GET", "/home", nil)
 	r2 := httptest.NewRequest("GET", "/home", nil)
@@ -137,4 +155,26 @@ func TestVariantCacheKey_distinguishes_absent_from_empty_header(t *testing.T) {
 	assert.False(t, v2.Matches(v1.VariantHeader()))
 	assert.Empty(t, v1.VariantHeader())
 	assert.Equal(t, http.Header{"Accept": []string{""}}, v2.VariantHeader())
+}
+
+func TestVariantCacheKey_spells_underscores_in_vary_names_as_dashes(t *testing.T) {
+	r1 := httptest.NewRequest("GET", "/home", nil)
+	r2 := httptest.NewRequest("GET", "/home", nil)
+	r2.Header.Set("X-Requested-With", "XMLHttpRequest")
+
+	v1 := NewVariant(r1)
+	v2 := NewVariant(r2)
+	v1.SetResponseHeader(http.Header{"Vary": []string{"Accept, X_Requested_With"}})
+	v2.SetResponseHeader(http.Header{"Vary": []string{"Accept, x_requested_with"}})
+
+	assert.Equal(t, []string{"Accept", "X-Requested-With"}, v2.headerNames)
+	assert.NotEqual(t, v1.CacheKey(), v2.CacheKey())
+	assert.Equal(t, http.Header{"X-Requested-With": []string{"XMLHttpRequest"}}, v2.VariantHeader())
+}
+
+func TestVariantCacheKey_dedupes_vary_names_spelled_with_underscores(t *testing.T) {
+	v := NewVariant(httptest.NewRequest("GET", "/home", nil))
+	v.SetResponseHeader(http.Header{"Vary": []string{"X-Requested-With, X_Requested_With"}})
+
+	assert.Equal(t, []string{"X-Requested-With"}, v.headerNames)
 }
