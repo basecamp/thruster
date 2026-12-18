@@ -1,3 +1,7 @@
+## v0.1.30 / 2026-12-18
+
+* Tighten which requests and responses the cache stores
+
 ## v0.1.29 / 2026-12-14
 
 * Build with Go 1.27.5, update dependencies (#169)
