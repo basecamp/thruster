@@ -107,5 +107,11 @@ func createProxyTransport() *http.Transport {
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	transport.DisableCompression = true
 
+	// We only ever proxy to a single upstream host, so the default limit of 2
+	// idle connections per host causes unnecessary reconnects whenever more
+	// than two connections become idle. Allow the upstream to use the whole
+	// idle pool instead.
+	transport.MaxIdleConnsPerHost = transport.MaxIdleConns
+
 	return transport
 }
