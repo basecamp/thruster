@@ -103,6 +103,24 @@ Thruster's environment variables can optionally be prefixed with `THRUSTER_`.
 For example, `TLS_DOMAIN` can also be written as `THRUSTER_TLS_DOMAIN`. Whenever
 a prefixed variable is set, it will take precedence over the unprefixed version.
 
+## Caution
+
+### Upstream idle timeout
+
+Thruster keeps idle connections to your application server open for reuse, and
+closes them after 90 seconds. If your application server closes idle
+connections sooner than that, a request that Thruster sends on a connection
+just as it is being closed can fail with a `502`. Only idempotent requests
+(`GET`, `HEAD`, `OPTIONS`, `TRACE`) are retried.
+
+To avoid this, configure your application server's keep-alive (idle) timeout to
+be longer than 90 seconds. For example, with Puma, set `persistent_timeout` in
+`config/puma.rb`:
+
+```ruby
+persistent_timeout 95
+```
+
 ## Security
 
 ### BREACH Mitigation
