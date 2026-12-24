@@ -171,6 +171,38 @@ func TestConfig_prefixed_variables_take_precedence_over_non_prefixed(t *testing.
 	assert.Equal(t, 4000, c.TargetPort)
 }
 
+func TestConfig_zstd_compression_enabled(t *testing.T) {
+	for _, tt := range []struct {
+		key      string
+		value    string
+		expected bool
+	}{
+		{"ZSTD_COMPRESSION_ENABLED", "0", false},
+		{"ZSTD_COMPRESSION_ENABLED", "false", false},
+		{"ZSTD_COMPRESSION_ENABLED", "true", true},
+		{"THRUSTER_ZSTD_COMPRESSION_ENABLED", "0", false},
+	} {
+		t.Run(tt.key+"="+tt.value, func(t *testing.T) {
+			usingProgramArgs(t, "thruster", "echo", "hello")
+			usingEnvVar(t, tt.key, tt.value)
+
+			c, err := NewConfig()
+			require.NoError(t, err)
+
+			assert.Equal(t, tt.expected, c.ZstdCompressionEnabled)
+		})
+	}
+
+	t.Run("with no ENV", func(t *testing.T) {
+		usingProgramArgs(t, "thruster", "echo", "hello")
+
+		c, err := NewConfig()
+		require.NoError(t, err)
+
+		assert.True(t, c.ZstdCompressionEnabled)
+	})
+}
+
 func TestConfig_return_error_when_no_upstream_command(t *testing.T) {
 	usingProgramArgs(t, "thruster")
 

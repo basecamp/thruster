@@ -66,6 +66,25 @@ func TestNotHandlerGzipCompression_when_disabled(t *testing.T) {
 	assert.Equal(t, fixtureLength, w.Header().Get("Content-Length"))
 }
 
+func TestHandlerZstdCompression_when_disabled(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write(fixtureContent("loremipsum.txt"))
+	}))
+	defer upstream.Close()
+
+	options := handlerOptions(upstream.URL)
+	options.zstdCompressionEnabled = false
+	h := NewHandler(options)
+
+	w := httptest.NewRecorder()
+	r := httptest.NewRequest("GET", "/", nil)
+	r.Header.Set("Accept-Encoding", "gzip, zstd")
+	h.ServeHTTP(w, r)
+
+	assert.Equal(t, http.StatusOK, w.Code)
+	assert.Equal(t, "gzip", w.Header().Get("Content-Encoding"))
+}
+
 func TestHandlerGzipCompression_is_not_applied_when_not_requested(t *testing.T) {
 	fixtureLength := strconv.FormatInt(fixtureLength("loremipsum.txt"), 10)
 
@@ -695,6 +714,7 @@ func handlerOptions(targetUrl string) HandlerOptions {
 		targetUrl:                url,
 		xSendfileEnabled:         true,
 		gzipCompressionEnabled:   true,
+		zstdCompressionEnabled:   true,
 		maxCacheableResponseBody: 1024,
 		badGatewayPage:           "",
 		forwardHeaders:           true,
