@@ -2,6 +2,7 @@ package internal
 
 import (
 	"compress/gzip"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -22,7 +23,7 @@ func TestCompressionHandler(t *testing.T) {
 	})
 
 	t.Run("compresses responses", func(t *testing.T) {
-		handler := NewCompressionHandler(0, false, upstream)
+		handler := NewCompressionHandler(0, false, true, upstream)
 
 		req := httptest.NewRequest("GET", "/", nil)
 		req.Header.Set("Accept-Encoding", "gzip")
@@ -40,8 +41,36 @@ func TestCompressionHandler(t *testing.T) {
 		assert.Equal(t, largeBody, string(body))
 	})
 
+	for _, tt := range []struct {
+		name            string
+		zstdEnabled     bool
+		acceptEncoding  string
+		contentEncoding string
+	}{
+		{"prefers zstd when enabled", true, "gzip, zstd", "zstd"},
+		{"uses gzip when zstd is disabled", false, "gzip, zstd", "gzip"},
+		{"does not compress zstd-only requests when zstd is disabled", false, "zstd", ""},
+	} {
+		for _, jitter := range []int{0, 32} {
+			t.Run(fmt.Sprintf("%s with jitter %d", tt.name, jitter), func(t *testing.T) {
+				handler := NewCompressionHandler(jitter, false, tt.zstdEnabled, upstream)
+
+				req := httptest.NewRequest("GET", "/", nil)
+				req.Header.Set("Accept-Encoding", tt.acceptEncoding)
+				rr := httptest.NewRecorder()
+
+				handler.ServeHTTP(rr, req)
+
+				assert.Equal(t, tt.contentEncoding, rr.Header().Get("Content-Encoding"))
+				if tt.contentEncoding == "" {
+					assert.Equal(t, largeBody, rr.Body.String())
+				}
+			})
+		}
+	}
+
 	t.Run("applies jitter when configured", func(t *testing.T) {
-		handler := NewCompressionHandler(32, false, upstream)
+		handler := NewCompressionHandler(32, false, true, upstream)
 
 		req := httptest.NewRequest("GET", "/", nil)
 		req.Header.Set("Accept-Encoding", "gzip")
@@ -59,7 +88,7 @@ func TestCompressionHandler(t *testing.T) {
 	})
 
 	t.Run("wraps with guard when disableOnAuth is true", func(t *testing.T) {
-		handler := NewCompressionHandler(0, true, upstream)
+		handler := NewCompressionHandler(0, true, true, upstream)
 
 		req := httptest.NewRequest("GET", "/", nil)
 		req.Header.Set("Accept-Encoding", "gzip")
@@ -74,7 +103,7 @@ func TestCompressionHandler(t *testing.T) {
 	})
 
 	t.Run("compresses authenticated requests when disableOnAuth is false", func(t *testing.T) {
-		handler := NewCompressionHandler(0, false, upstream)
+		handler := NewCompressionHandler(0, false, true, upstream)
 
 		req := httptest.NewRequest("GET", "/", nil)
 		req.Header.Set("Accept-Encoding", "gzip")
@@ -131,7 +160,7 @@ func TestCompressionHandler_contentTypeFilter(t *testing.T) {
 
 	for _, contentType := range compressedContentTypes {
 		t.Run("still compresses "+contentType, func(t *testing.T) {
-			handler := NewCompressionHandler(0, false, upstreamWithType(contentType))
+			handler := NewCompressionHandler(0, false, true, upstreamWithType(contentType))
 
 			rr := httptest.NewRecorder()
 			handler.ServeHTTP(rr, request())
@@ -142,7 +171,7 @@ func TestCompressionHandler_contentTypeFilter(t *testing.T) {
 
 	for _, contentType := range excludedContentTypes {
 		t.Run("does not compress "+contentType, func(t *testing.T) {
-			handler := NewCompressionHandler(0, false, upstreamWithType(contentType))
+			handler := NewCompressionHandler(0, false, true, upstreamWithType(contentType))
 
 			rr := httptest.NewRecorder()
 			handler.ServeHTTP(rr, request())

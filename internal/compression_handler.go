@@ -12,7 +12,7 @@ var compressedImageContentTypes = []string{
 	"image/gif", "image/avif", "image/heic", "image/heif", "image/jxl",
 }
 
-func NewCompressionHandler(jitter int, disableOnAuth bool, next http.Handler) http.Handler {
+func NewCompressionHandler(jitter int, disableOnAuth bool, zstdEnabled bool, next http.Handler) http.Handler {
 	var wrapper func(http.Handler) http.HandlerFunc
 	var err error
 
@@ -22,12 +22,14 @@ func NewCompressionHandler(jitter int, disableOnAuth bool, next http.Handler) ht
 			gzhttp.CompressionLevel(6),
 			gzhttp.ContentTypeFilter(contentTypeFilter),
 			gzhttp.RandomJitter(jitter, 0, false),
+			gzhttp.EnableZstd(zstdEnabled),
 		)
 	} else {
 		wrapper, err = gzhttp.NewWrapper(
 			gzhttp.MinSize(1024),
 			gzhttp.CompressionLevel(6),
 			gzhttp.ContentTypeFilter(contentTypeFilter),
+			gzhttp.EnableZstd(zstdEnabled),
 		)
 	}
 

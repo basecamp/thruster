@@ -53,6 +53,7 @@ type Config struct {
 	GzipCompressionEnabled       bool
 	GzipCompressionDisableOnAuth bool
 	GzipCompressionJitter        int
+	ZstdCompressionEnabled       bool
 	MaxRequestBody               int
 
 	TLSDomains       []string
@@ -97,6 +98,7 @@ func NewConfig() (*Config, error) {
 		GzipCompressionEnabled:       getEnvBool("GZIP_COMPRESSION_ENABLED", true),
 		GzipCompressionDisableOnAuth: getEnvBool("GZIP_COMPRESSION_DISABLE_ON_AUTH", defaultGzipCompressionDisableOnAuth),
 		GzipCompressionJitter:        getEnvInt("GZIP_COMPRESSION_JITTER", defaultGzipCompressionJitter),
+		ZstdCompressionEnabled:       getEnvBool("ZSTD_COMPRESSION_ENABLED", true),
 		MaxRequestBody:               getEnvInt("MAX_REQUEST_BODY", defaultMaxRequestBody),
 
 		TLSDomains:       getEnvStrings("TLS_DOMAIN", []string{}),

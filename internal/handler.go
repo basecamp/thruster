@@ -16,6 +16,7 @@ type HandlerOptions struct {
 	gzipCompressionEnabled       bool
 	gzipCompressionDisableOnAuth bool
 	gzipCompressionJitter        int
+	zstdCompressionEnabled       bool
 	forwardHeaders               bool
 	logRequests                  bool
 }
@@ -28,7 +29,7 @@ func NewHandler(options HandlerOptions) http.Handler {
 	handler = NewRequestIDHandler(options.forwardHeaders, handler)
 
 	if options.gzipCompressionEnabled {
-		handler = NewCompressionHandler(options.gzipCompressionJitter, options.gzipCompressionDisableOnAuth, handler)
+		handler = NewCompressionHandler(options.gzipCompressionJitter, options.gzipCompressionDisableOnAuth, options.zstdCompressionEnabled, handler)
 	}
 
 	if options.maxRequestBody > 0 {
