@@ -87,6 +87,7 @@ func TestHttpRedirect(t *testing.T) {
 	s := &Server{
 		config: &Config{
 			TLSDomains:  []string{"example.com", "café.example.com"},
+			HttpsPort:   defaultHttpsPort,
 			StoragePath: t.TempDir(),
 		},
 	}
@@ -117,6 +118,16 @@ func TestHttpRedirect(t *testing.T) {
 
 		assert.Equal(t, http.StatusMovedPermanently, w.Code)
 		assert.Equal(t, "https://example.com/path", w.Header().Get("Location"))
+	})
+
+	t.Run("custom HTTPS port", func(t *testing.T) {
+		s.config.HttpsPort = 8443
+		defer func() { s.config.HttpsPort = defaultHttpsPort }()
+
+		w := redirect("http://example.com:8080/path?q=1")
+
+		assert.Equal(t, http.StatusMovedPermanently, w.Code)
+		assert.Equal(t, "https://example.com:8443/path?q=1", w.Header().Get("Location"))
 	})
 
 	t.Run("mixed case allowed host", func(t *testing.T) {

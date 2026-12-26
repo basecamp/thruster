@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"strconv"
 	"time"
 
 	"golang.org/x/crypto/acme"
@@ -161,6 +162,10 @@ func (s *Server) httpRedirectHandler(w http.ResponseWriter, r *http.Request) {
 	if s.manager.HostPolicy(r.Context(), host) != nil {
 		http.Error(w, http.StatusText(http.StatusMisdirectedRequest), http.StatusMisdirectedRequest)
 		return
+	}
+
+	if port := s.config.HttpsPort; port > 0 && port != defaultHttpsPort {
+		host = net.JoinHostPort(host, strconv.Itoa(port))
 	}
 
 	url := "https://" + host + r.URL.RequestURI()
